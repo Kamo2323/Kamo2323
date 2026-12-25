@@ -1,9 +1,11 @@
 """Project tiles in the hero's ASCII language.
 
 python tools/tiles.py  ->  assets/profile/tile-wren.svg, assets/profile/tile-vault.svg,
-                           assets/profile/tile-t3-christmas.svg (the wide tile under the pair)
+                           assets/profile/tile-t3-christmas.svg (the wide tile under the pair),
+                           assets/profile/tile-builds.svg (the wide tile on top)
+python tools/tiles.py builds  makes only that one
 """
-import os, numpy as np
+import json, os, sys, numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from common import SRC, OUT, RAMP, LEVEL, font_face, rows_to_text, esc, num
 
@@ -343,6 +345,99 @@ def tile_t3_christmas():
     return shell(label, 'T3 Christmas', ''.join(css), defs + ''.join(body), chars, TW=WTW, TH=WTH, IW=WIW, IH=WIH, DY=WDY)
 
 
+# ---------- builds (wide) ----------------------------------------------------
+# The floating islands from the website, in ASCII. Two float at a time, and every few seconds each one turns into the next build.
+HOLD, GROUPS, SPREAD = 4.5, 8, 0.13          # seconds per build, and how a change runs through the glyphs
+SPOTS = (                                    # centre x, top y, height, cell width, cell height, brightness
+    (700, 4, 226, 3.0, 4.1, 1.0),
+    (494, 38, 152, 3.0, 4.1, .8),
+)
+
+
+def island_cells(name, height, cw, ch, light):
+    """Sample one island picture into cells. Its own colours, cut down to a few so the file stays small."""
+    im = Image.open(os.path.join(SRC, 'islands', name + '.png')).convert('RGBA')
+    im = im.crop((44, 40, 356, 372))                       # the same frame for all six, so they sit in the same place
+    rows = int(round(height / ch)); cols = int(round(height * im.width / im.height / cw))
+    a = np.asarray(im).astype(float) / 255
+    pre = Image.fromarray((np.dstack([a[..., :3] * a[..., 3:], a[..., 3:]]) * 255).astype(np.uint8), 'RGBA')
+    s = np.asarray(pre.resize((cols, rows), Image.BOX)).astype(float) / 255
+    al = s[..., 3]; rgb = s[..., :3] / np.maximum(al, .02)[..., None]
+    lum = rgb @ np.array([.3, .59, .11])
+    soft = lambda m: np.asarray(Image.fromarray((np.clip(m, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(2))).astype(float) / 255
+    near = soft(lum * al) / np.maximum(soft(al), .05)      # how bright the island is around each cell
+    v = lum + 1.1 * (lum - near)                           # local contrast, so towers and trees separate
+    on = al > .3; lo, hi = np.percentile(v[on], (3, 97)); v = np.clip((v - lo) / (hi - lo), 0, 1)
+    rank = np.zeros_like(v); rank[on] = np.argsort(np.argsort(v[on])) / on.sum()
+    v = .45 * v + .55 * rank                               # use the whole range of glyphs on every island
+    top = np.maximum(rgb.max(axis=2), .05)[..., None]
+    c = (rgb / top) ** 1.7 * (.4 + .6 * v ** .6)[..., None]   # glyphs cover a third of a cell, so the colour is lifted
+    q = Image.fromarray((np.clip(c * light, 0, 1) * 255).astype(np.uint8)).quantize(16 if light == 1 else 12, kmeans=2)
+    pal = np.array(q.getpalette()).reshape(-1, 3); idx = np.asarray(q)
+    out = []
+    for r in range(rows):
+        for k in range(cols):
+            if al[r, k] < .3:
+                continue
+            g = RAMP[int(np.clip(np.floor((.12 + v[r, k] ** 1.1 * .86) * al[r, k] ** .4 * 9.99), 1, 9))]
+            out.append((r, k, g, int(idx[r, k])))
+    return out, rows, cols, ['#%02x%02x%02x' % tuple(int(x) for x in pal[i]) for i in range(max(idx.flat) + 1)]
+
+
+def tile_builds():
+    css, body = [], []
+    names = json.load(open(os.path.join(SRC, 'islands', 'names.json')))
+    n = len(names); loop = n * HOLD
+    css.append(f'@keyframes on{{0%{{opacity:1}}{100 / n:.4f}%,100%{{opacity:0}}}}.i{{animation:on {num(loop)}s step-end infinite;opacity:0}}.i.z{{opacity:1}}')
+    # they float one pixel at a time. A smooth float makes the browser redraw thousands of glyphs on every frame
+    rise = [round(2.5 - 2.5 * np.cos(2 * np.pi * (j + .5) / 40)) for j in range(40)]
+    css.append('@keyframes up{' + ''.join(f'{num(j * 2.5)}%{{transform:translateY({-v}px)}}' for j, v in enumerate(rise) if j == 0 or v != rise[j - 1]) + '}')
+    r2 = np.random.default_rng(12)
+
+    # stars, kept away from the words and the islands
+    css.append('@keyframes tw{0%{opacity:1}12%,100%{opacity:.3}}')
+    i = 0
+    while i < 44:
+        x, y = 20 + r2.random() * 800, 8 + r2.random() * 216
+        if (x < 300 and 44 < y < 184) or any(abs(x - cx) < h * .5 and top - 6 < y < top + h + 6 for cx, top, h, *_ in SPOTS):
+            continue
+        i += 1
+        if i % 4 == 0:
+            body.append(f'<text x="{num(x)}" y="{num(y)}" class="c8" style="font-size:8px;animation:tw {(6, 9, 12)[i % 3]}s step-end {num(-r2.random() * 12)}s infinite">+</text>')
+        else:
+            body.append(f'<text x="{num(x)}" y="{num(y)}" class="c{3 + i % 3}" style="font-size:8px">.</text>')
+
+    # the islands, furthest first. A change runs up through each one in clumps
+    for s, (cx, top, height, cw, ch, light) in list(enumerate(SPOTS))[::-1]:
+        layers = []
+        for i in range(n):
+            k = (i + s) % n                                # which build this spot shows at step i
+            cl, rows, cols, pal = island_cells(names[k]['id'], height, cw, ch, light)
+            css += [f'.p{s}{k}{chr(97 + j)}{{fill:{v}}}' for j, v in enumerate(pal)]
+            clump = np.random.default_rng(3).random((rows // 3 + 1, cols // 8 + 1))
+            g = lambda r, c: int(np.clip((.45 * clump[r // 3, c // 8] + .55 * (1 - r / rows)) * GROUPS, 0, GROUPS - 1))
+            for q in range(GROUPS):
+                part = [x for x in cl if g(x[0], x[1]) == q]
+                if part:
+                    d = i * HOLD + q * SPREAD + s * .5 - loop - 2.2
+                    layers.append(f'<g class="i{" z" if i == 0 else ""}" style="animation-delay:{num(d)}s">'
+                                  + rows_to_text(part, cw, ch, cx - cols * cw / 2, top, baseline=.95, cls_of=lambda l: f'p{s}{k}{chr(97 + l)}') + '</g>')
+        body.append(f'<g style="font-size:{num(cw / .6)}px;font-weight:700;animation:up {(9, 7)[s]}s step-end {(0, -2)[s]}s infinite">{"".join(layers)}</g>')
+
+    # words
+    lines = ["Everything I make with AI models", "and post on X, with the model,", "the prompt and the code."]
+    body.append('<text x="24" y="78" class="h">builds</text>')
+    body.append(text_lines(24, 104, lines, 'd', 17))
+    for i, b in enumerate(names):
+        body.append(f'<text x="24" y="172" class="mt i{" z" if i == 0 else ""}" style="animation-delay:{num(i * HOLD + .5 - loop - 2.2)}s"><tspan class="b">{esc_attr(b["name"])}</tspan></text>')
+    label = 'builds: everything Maximilian makes with AI models and posts on X, with the model, the prompt and the code. ASCII art of floating islands that change into different builds.'
+    chars = ''.join(set('builds' + ''.join(lines) + ''.join(b['name'] for b in names) + RAMP + '+.'))
+    # on top of the pair, so the gap goes under it
+    return shell(label, 'builds', ''.join(css), ''.join(body), chars, TW=WTW, TH=WIH + 2 * IX, IW=WIW, IH=WIH)
+
+
 if __name__ == '__main__':
-    for name, fn in (('tile-wren.svg', tile_wren), ('tile-vault.svg', tile_vault), ('tile-t3-christmas.svg', tile_t3_christmas)):
+    for name, fn in (('tile-wren.svg', tile_wren), ('tile-vault.svg', tile_vault), ('tile-t3-christmas.svg', tile_t3_christmas), ('tile-builds.svg', tile_builds)):
+        if sys.argv[1:] and name[5:-4] not in sys.argv[1:]:
+            continue
         s = fn(); p = os.path.join(OUT, name); open(p, 'w').write(s); print(p, len(s.encode()) // 1024, 'KB')
