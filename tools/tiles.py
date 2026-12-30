@@ -1,7 +1,6 @@
 """Project tiles in the hero's ASCII language.
 
 python tools/tiles.py  ->  assets/profile/tile-wren.svg, assets/profile/tile-vault.svg,
-                           assets/profile/tile-t3-christmas.svg (the wide tile under the pair),
                            assets/profile/tile-builds.svg (the wide tile on top)
 python tools/tiles.py builds  makes only that one
 """
@@ -437,7 +436,7 @@ def tile_builds():
 
 
 if __name__ == '__main__':
-    for name, fn in (('tile-wren.svg', tile_wren), ('tile-vault.svg', tile_vault), ('tile-t3-christmas.svg', tile_t3_christmas), ('tile-builds.svg', tile_builds)):
+    for name, fn in (('tile-wren.svg', tile_wren), ('tile-vault.svg', tile_vault), ('tile-builds.svg', tile_builds)):
         if sys.argv[1:] and name[5:-4] not in sys.argv[1:]:
             continue
         s = fn(); p = os.path.join(OUT, name); open(p, 'w').write(s); print(p, len(s.encode()) // 1024, 'KB')
